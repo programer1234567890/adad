@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>리듬 플랫포머 게임</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Tone.js 사운드 라이브러리 추가 -->
+    <script src="https://cdn.jsdelivr.net/npm/tone@14.7.58/build/Tone.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #111827; /* Dark background */
+        }
+        #gameCanvas {
+            border: 4px solid #374151; /* Border for the game area */
+            background-color: #000000; /* Pure black game background */
+            display: block;
+            touch-action: manipulation; /* Improves mobile touch responsiveness */
+        }
+        /* Custom loading spinner */
+        .spinner {
+            border: 4px solid rgba(255, 255, 255, 0.3);
+            border-top: 4px solid #F97316; /* Orange color */
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="flex items-center justify-center min-h-screen p-4">
+
+    <!-- 화면 크기 확장을 위해 max-w-2xl을 max-w-6xl로 변경하고 min-h-[80vh]를 추가 -->
+    <div id="gameContainer" class="w-full max-w-6xl bg-gray-800 rounded-xl shadow-2xl p-4 md:p-6 flex flex-col items-center min-h-[80vh]">
+        <h1 class="text-3xl font-extrabold mb-4 text-white uppercase tracking-widest">
+            <span class="text-fuchsia-400">RHYTHM</span> DASH
+        </h1>
+
+        <div id="loading" class="flex flex-col items-center justify-center h-48 text-gray-400">
+            <div class="spinner mb-3"></div>
+            <p>게임 로딩 중...</p>
+        </div>
+
+        <!-- aspect-[4/1] 클래스를 제거하고 JS에서 높이를 계산하여 더 크게 보이도록 변경 -->
+        <canvas id="gameCanvas" class="w-full hidden"></canvas>
+
+        <div id="controls" class="mt-4 flex flex-col sm:flex-row space-y-2 sm:space-y-0 sm:space-x-4 w-full">
+            <div class="flex-1 bg-gray-700 p-3 rounded-lg text-center shadow-inner">
+                <p class="text-sm font-medium text-gray-400">현재 점수</p>
+                <p id="scoreDisplay" class="text-2xl font-bold text-yellow-300">0</p>
+            </div>
+            <div class="flex-1 bg-gray-700 p-3 rounded-lg text-center shadow-inner">
+                <p class="text-sm font-medium text-gray-400">배수/상태</p>
+                <p id="multiplierDisplay" class="text-2xl font-bold text-red-400">1x</p>
+            </div>
+            <div class="flex-1 bg-gray-700 p-3 rounded-lg text-center shadow-inner">
+                <p class="text-lg font-bold text-white">조작</p>
+                <p class="text-lg font-bold text-white">SPACE (점프/시작) | 클릭/터치 (벽 타격)</p>
+            </div>
+        </div>
+
+        <!-- Game Over Modal -->
+        <div id="gameOverModal" class="hidden fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50 p-4">
+            <div class="bg-gray-900 p-8 rounded-xl shadow-2xl text-center max-w-sm w-full border-4 border-red-500 transform scale-100 transition-transform duration-300">
+                <h2 class="text-4xl font-extrabold text-red-400 mb-4 animate-pulse">게임 오버!</h2>
+                <p class="text-xl text-white mb-6">최종 점수: <span id="finalScore" class="font-black text-yellow-300">0</span></p>
+                <button id="restartButton" class="w-full px-6 py-3 bg-fuchsia-600 hover:bg-fuchsia-700 text-white text-lg font-bold rounded-lg shadow-lg transition duration-200 transform hover:scale-[1.02]">
+                    다시 시작
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        window.onload = function() {
+            // DOM Elements
+            const canvas = document.getElementById('gameCanvas');
+            const ctx = canvas.getContext('2d');
+            const scoreDisplay = document.getElementById('scoreDisplay');
+            const multiplierDisplay = document.getElementById('multiplierDisplay'); 
+            const gameOverModal = document.getElementById('gameOverModal');
+            const finalScore = document.getElementById('finalScore');
+            const restartButton = document.getElementById('restartButton');
+            const loading = document.getElementById('loading');
+
+            // --- Game Constants ---
+            const GROUND_Y_RATIO = 0.8; // Ground position at 80% of canvas height
+            const PLAYER_SIZE = 40;
+            const INITIAL_JUMP_VELOCITY = -16; 
+            const GRAVITY = 1.0;     
+            const BASE_SPEED = 8;
+            const GAME_ACCELERATION_BASE = 0.005; // 기본 가속도
+            const ACCELERATION_BOOST = 0.005; // 벽 타격 시 가속도 증가량
+            const DECELERATION_PENALTY = 0.0025; // 가속도 감소량 (보석 획득 시)
+            const SPIKE_WIDTH = 40;
+            const SPIKE_HEIGHT = 40;
+            const BLOCK_SIZE = 70; // Size for square obstacles
+            const WALL_WIDTH = 80; // 파괴 가능한 벽의 너비
+            const WALL_HEALTH = 4; // 파괴 가능한 벽의 기본 체력
+            
+            // --- New Gimmick Constants ---
+            const CEILING_SPIKE_HEIGHT = 50; // 천장 스파이크가 내려오는 높이
+            const GEM_SIZE = 30;
+            const MULTIPLIER_DURATION = 5; // 배수 지속 시간 (초)
+            const MULTIPLIER_VALUE = 2; // 배수 값 (2배)
+
+            // --- NEW GIMMICKS CONSTANTS ---
+            const GRAVITY_REVERSE_DURATION = 4; // 중력 반전 지속 시간 (초)
+            const JUMP_ORB_SIZE = 30; // 점프 오브 크기
+            
+            // --- Obstacle Generation Constants (Updated) ---
+            const MIN_DISTANCE = 280; 
+            const MAX_DISTANCE = 290; 
+
+            // 사운드 쿨다운 상수 및 변수 추가
+            const SOUND_COOLDOWN_MS = 200; // 200ms 쿨다운 (Tone.js 오류 방지)
+            let lastWallBreakTime = 0;
+
+
+            // --- Tone.js Sound Setup (벽 파괴 효과음) ---
+            const wallBreakSynth = new Tone.MembraneSynth({
+                pitchDecay: 0.05,
+                octaves: 2,
+                envelope: {
+                    attack: 0.001,
+                    decay: 0.4,
+                    sustain: 0.01,
+                    release: 0.1,
+                }
+            }).toDestination();
+            
+            // Gem pickup sound (simple high pitched tone)
+            const gemPickupSynth = new Tone.Synth({
+                oscillator: { type: 'sine' },
+                envelope: { attack: 0.01, decay: 0.1, sustain: 0.01, release: 0.1 }
+            }).toDestination();
+
+            // Gravity Reverse Sound (Low sine tone)
+            const reverseSynth = new Tone.Synth({
+                oscillator: { type: 'sawtooth' },
+                envelope: { attack: 0.05, decay: 0.1, sustain: 0.01, release: 0.3 }
+            }).toDestination();
+
+            // Jump Orb Sound (High triangle tone for jump reset)
+            const jumpOrbSynth = new Tone.Synth({
+                oscillator: { type: 'triangle' },
+                envelope: { attack: 0.01, decay: 0.05, sustain: 0.01, release: 0.1 }
+            }).toDestination();
+
+            function playWallBreakSound() {
+                if (Tone.context.state !== 'running') {
+                    Tone.start();
+                }
+                
+                // 사운드 쿨다운 체크: 200ms 이내에 다시 호출되면 무시하여 Tone.js 오류를 방지합니다.
+                const now = performance.now();
+                if (now - lastWallBreakTime < SOUND_COOLDOWN_MS) {
+                    return; 
+                }
+                lastWallBreakTime = now;
+
+                // Tone.now()에 0.005초를 더하여 시작 시간이 이전 시간보다 엄격하게 크도록 보장합니다.
+                wallBreakSynth.triggerAttackRelease("C2", "8n", Tone.now() + 0.005);
+            }
+            
+            function playGemPickupSound() {
+                if (Tone.context.state !== 'running') {
+                    Tone.start();
+                }
+                // Tone.now()에 0.005초를 더하여 시작 시간이 이전 시간보다 엄격하게 크도록 보장합니다.
+                gemPickupSynth.triggerAttackRelease("G5", "16n", Tone.now() + 0.005);
+            }
+
+            function playReverseSound(pitch) {
+                 if (Tone.context.state !== 'running') {
+                    Tone.start();
+                }
+                reverseSynth.triggerAttackRelease(pitch, "4n", Tone.now() + 0.005);
+            }
+            
+            function playJumpOrbSound() {
+                if (Tone.context.state !== 'running') {
+                    Tone.start();
+                }
+                jumpOrbSynth.triggerAttackRelease("C6", "16n", Tone.now() + 0.005);
+            }
+
+
+            // --- Game State ---
+            let gameStatus = 'ready'; // 'ready', 'playing', 'over'
+            let score = 0;
+            let scrollSpeed = BASE_SPEED;
+            let animationFrameId;
+            let lastTime = 0; 
+            let isKeyPressed = false; // 벽 타격 입력이 들어왔고 처리되기를 기다리는 상태 (펀치 입력)
+            let isJumpDown = false; // SPACE 키가 눌려 있는 상태 (점프 반복 방지용)
+            let currentAcceleration = GAME_ACCELERATION_BASE; // 현재 게임 가속도
+
+            let scoreMultiplier = 1; // 점수 배수 (기본 1x)
+            let multiplierTimer = 0; // 배수 남은 시간
+
+            // --- NEW GIMMICKS STATE ---
+            let isGravityReversed = false; // 중력 반전 상태
+            let gravityReverseTimer = 0; // 중력 반전 타이머
+            
+            // speedBoostTimer 제거됨
+
+            let player = {
+                x: 100,
+                y: 0,
+                vy: 0,
+                isJumping: false,
+                color: '#4ADE80' // Green
+            };
+
+            let obstacles = [];
+
+            // --- Random Generation State ---
+            let obstacleSpawnTimer = 0;
+            let nextObstacleDistance = 0; 
+
+
+            // --- Utility Functions ---
+
+            function getGroundY() {
+                return canvas.height * GROUND_Y_RATIO;
+            }
+
+            function getPlayerGroundY() {
+                return getGroundY() - PLAYER_SIZE;
+            }
+
+            function resizeCanvas() {
+                const container = document.getElementById('gameContainer');
+                // Set canvas width based on container width
+                canvas.width = container.clientWidth - 40; 
+                
+                // 화면 비율을 8:3 (이전 4:1보다 세로로 더 김)으로 설정하여 더 큰 화면을 만듭니다.
+                canvas.height = canvas.width * (3 / 8); 
+
+                // Reset player position to be relative to new canvas size
+                player.y = getPlayerGroundY();
+                // Hide loading and show canvas once setup is done
+                loading.classList.add('hidden');
+                canvas.classList.remove('hidden');
+            }
+
+            // --- Game Initialization & Reset ---
+
+            function resetGame() {
+                score = 0;
+                scrollSpeed = BASE_SPEED;
+                player.y = getPlayerGroundY();
+                player.vy = 0;
+                player.isJumping = false;
+                obstacles = [];
+                isKeyPressed = false; 
+                isJumpDown = false; // 점프 상태 리셋
+                currentAcceleration = GAME_ACCELERATION_BASE; // 가속도 리셋
+                scoreMultiplier = 1; // 배수 리셋
+                multiplierTimer = 0; // 타이머 리셋
+                
+                // NEW GIMMICKS RESET
+                isGravityReversed = false;
+                gravityReverseTimer = 0;
+                // speedBoostTimer 제거됨
+                player.color = '#4ADE80'; // Restore player color
+
+                lastTime = 0; // 시간 변수 리셋
+                
+                // Initialize random spawn distance
+                nextObstacleDistance = Math.floor(Math.random() * (MAX_DISTANCE - MIN_DISTANCE)) + MIN_DISTANCE;
+                obstacleSpawnTimer = 0;
+                
+                scoreDisplay.textContent = 0;
+                multiplierDisplay.textContent = '1x';
+                gameOverModal.classList.add('hidden');
+                gameStatus = 'ready'; // Wait for first input to start
+            }
+
+            // --- Drawing Functions ---
+
+            function drawGround() {
+                // Draw ground line. If reversed, draw at the top.
+                ctx.fillStyle = isGravityReversed ? '#1E3A8A' : '#C4B5FD'; // Dark Blue for Ceiling/Ground when reversed
+                const groundY = getGroundY();
+
+                if (!isGravityReversed) {
+                    // Normal ground (bottom)
+                    ctx.fillRect(0, groundY, canvas.width, 10);
+                } else {
+                    // Reversed ground (top)
+                    ctx.fillRect(0, 0, canvas.width, 10);
+                }
+            }
+
+            function drawPlayer() {
+                ctx.fillStyle = player.color;
+                ctx.shadowColor = player.color;
+                ctx.shadowBlur = 15;
+                // If gravity is reversed, the player box might be drawn upside down visually, 
+                // but the current y position handles its screen location correctly.
+                ctx.fillRect(player.x, player.y, PLAYER_SIZE, PLAYER_SIZE);
+                ctx.shadowBlur = 0; // Reset shadow
+            }
+
+            function drawObstacles() {
+                obstacles.forEach(obstacle => {
+                    ctx.shadowBlur = 10;
+                    if (obstacle.type === 'spike') {
+                        ctx.fillStyle = '#F87171'; // Red
+                        ctx.shadowColor = '#F87171';
+                        // Draw a simple triangle (spike)
+                        ctx.beginPath();
+                        ctx.moveTo(obstacle.x, obstacle.y + obstacle.h); 
+                        ctx.lineTo(obstacle.x + obstacle.w / 2, obstacle.y); 
+                        ctx.lineTo(obstacle.x + obstacle.w, obstacle.y + obstacle.h); 
+                        ctx.closePath();
+                        ctx.fill();
+                    } else if (obstacle.type === 'block') {
+                        ctx.fillStyle = '#60A5FA'; // Blue
+                        ctx.shadowColor = '#60A5FA';
+                        // Draw a square block
+                        ctx.fillRect(obstacle.x, obstacle.y, obstacle.w, obstacle.h);
+                    } else if (obstacle.type === 'wall') {
+                        // 파괴 가능한 벽 (체력 기반 색상 변화 및 텍스트 표시)
+                        const healthRatio = obstacle.health / WALL_HEALTH;
+                        const r = Math.floor(255 * healthRatio);
+                        const g = Math.floor(215 * healthRatio);
+                        const b = Math.floor(0 * healthRatio); 
+                        
+                        ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+                        ctx.shadowColor = `rgb(${r}, ${g}, ${b})`;
+
+                        ctx.fillRect(obstacle.x, obstacle.y, obstacle.w, obstacle.h);
+                        
+                        // 체력 표시 텍스트
+                        ctx.fillStyle = 'white';
+                        ctx.font = '24px Inter';
+                        ctx.textAlign = 'center';
+                        ctx.fillText(obstacle.health, obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2 + 8);
+                    } else if (obstacle.type === 'ceiling_spike') {
+                        ctx.fillStyle = '#C026D3'; // Purple
+                        ctx.shadowColor = '#C026D3';
+                        // Draw an inverted triangle (ceiling spike)
+                        ctx.beginPath();
+                        ctx.moveTo(obstacle.x, obstacle.y); 
+                        ctx.lineTo(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h); 
+                        ctx.lineTo(obstacle.x + obstacle.w, obstacle.y); 
+                        ctx.closePath();
+                        ctx.fill();
+                    } else if (obstacle.type === 'gem') {
+                        ctx.fillStyle = '#FBBF24'; // Amber (Gold)
+                        ctx.shadowColor = '#FBBF24';
+                        // Draw a simple diamond (gem)
+                        ctx.beginPath();
+                        ctx.moveTo(obstacle.x + obstacle.w / 2, obstacle.y);
+                        ctx.lineTo(obstacle.x + obstacle.w, obstacle.y + obstacle.h / 2);
+                        ctx.lineTo(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h);
+                        ctx.lineTo(obstacle.x, obstacle.y + obstacle.h / 2);
+                        ctx.closePath();
+                        ctx.fill();
+                    } else if (obstacle.type === 'reverse_orb') {
+                        ctx.fillStyle = '#10B981'; // Teal (Gravity Reverse Orb)
+                        ctx.shadowColor = '#10B981';
+                        // Draw a circle/sphere (orb)
+                        ctx.beginPath();
+                        ctx.arc(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2, obstacle.w / 2, 0, Math.PI * 2);
+                        ctx.fill();
+                    } else if (obstacle.type === 'jump_orb') {
+                        ctx.fillStyle = '#EC4899'; // Magenta (Jump Orb)
+                        ctx.shadowColor = '#EC4899';
+                        // Draw a rotating diamond shape
+                        ctx.save();
+                        // Translate to center of the orb for rotation
+                        ctx.translate(obstacle.x + obstacle.w / 2, obstacle.y + obstacle.h / 2);
+                        ctx.rotate(Math.PI / 4); // 45 degrees rotation for diamond
+                        ctx.fillRect(-obstacle.w / 2, -obstacle.h / 2, obstacle.w, obstacle.h);
+                        ctx.restore();
+                    }
+                    ctx.shadowBlur = 0; // Reset shadow
+                });
+            }
+
+            function drawReadyMessage() {
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+                ctx.font = '24px Inter';
+                ctx.textAlign = 'center';
+                ctx.fillText('SPACE를 눌러 시작하고 점프하세요', canvas.width / 2, canvas.height / 2);
+            }
+
+            // --- Game Physics & Logic ---
+
+            function updatePlayer() {
+                const currentGravity = isGravityReversed ? -GRAVITY : GRAVITY;
+
+                // Apply gravity
+                player.vy += currentGravity;
+                player.y += player.vy;
+
+                const playerGroundY = getPlayerGroundY();
+                const playerCeilingY = 0; 
+
+                // Normal Gravity: Check for ground collision
+                if (!isGravityReversed && player.y >= playerGroundY) {
+                    player.y = playerGroundY;
+                    player.vy = 0;
+                    player.isJumping = false;
+                }
+                // Reversed Gravity: Check for ceiling collision
+                else if (isGravityReversed && player.y <= playerCeilingY) {
+                    player.y = playerCeilingY;
+                    player.vy = 0;
+                    player.isJumping = false;
+                }
+            }
+
+            function jump() {
+                if (gameStatus === 'ready') {
+                    gameStatus = 'playing';
+                }
+                // 일반 점프는 지상에서만 가능 (중력 반전 상태 고려)
+                if (gameStatus === 'playing' && !player.isJumping) {
+                    // Normal gravity (down): Jump velocity must be negative (upward)
+                    // Reversed gravity (up): Jump velocity must be positive (downward, away from ceiling)
+                    player.vy = isGravityReversed ? INITIAL_JUMP_VELOCITY * -1 : INITIAL_JUMP_VELOCITY; 
+                    player.isJumping = true;
+                }
+            }
+            
+            // Randomly chooses and spawns an obstacle
+            function spawnObstacle() {
+                // Weighting: spike, block, wall, ceiling_spike, gem, reverse_orb, jump_orb 포함
+                const obstacleTypes = ['spike', 'block', 'spike', 'wall', 'ceiling_spike', 'gem', 'reverse_orb', 'jump_orb']; 
+                const chosenType = obstacleTypes[Math.floor(Math.random() * obstacleTypes.length)];
+                let newObstacle = {};
+
+                if (chosenType === 'spike') {
+                    newObstacle = {
+                        x: canvas.width,
+                        y: getGroundY() - SPIKE_HEIGHT,
+                        w: SPIKE_WIDTH,
+                        h: SPIKE_HEIGHT,
+                        type: 'spike'
+                    };
+                } else if (chosenType === 'block') {
+                    newObstacle = {
+                        x: canvas.width,
+                        y: getGroundY() - BLOCK_SIZE,
+                        w: BLOCK_SIZE,
+                        h: BLOCK_SIZE,
+                        type: 'block'
+                    };
+                } else if (chosenType === 'wall') {
+                    newObstacle = {
+                        x: canvas.width,
+                        y: 0, 
+                        w: WALL_WIDTH,
+                        h: getGroundY(), 
+                        type: 'wall',
+                        health: WALL_HEALTH 
+                    };
+                } else if (chosenType === 'ceiling_spike') {
+                    newObstacle = {
+                        x: canvas.width,
+                        // 천장에서 시작해서 아래로 CEILING_SPIKE_HEIGHT만큼 내려옵니다.
+                        y: 0, 
+                        w: SPIKE_WIDTH, 
+                        h: CEILING_SPIKE_HEIGHT,
+                        type: 'ceiling_spike'
+                    };
+                } else if (chosenType === 'gem') {
+                    newObstacle = {
+                        x: canvas.width,
+                        // 점프해야 닿을 수 있는 높이에 배치 (플레이어 높이의 1.5배)
+                        y: getPlayerGroundY() - PLAYER_SIZE * 1.5, 
+                        w: GEM_SIZE,
+                        h: GEM_SIZE,
+                        type: 'gem'
+                    };
+                } else if (chosenType === 'reverse_orb') {
+                    newObstacle = {
+                        x: canvas.width,
+                        // 높은 위치에 배치
+                        y: getPlayerGroundY() - PLAYER_SIZE * 2, 
+                        w: GEM_SIZE,
+                        h: GEM_SIZE,
+                        type: 'reverse_orb'
+                    };
+                } else if (chosenType === 'jump_orb') {
+                    newObstacle = {
+                        x: canvas.width,
+                        // 아주 높은 위치에 배치하여 점프/중력 반전을 모두 사용해야 획득 가능하도록 설정
+                        y: getPlayerGroundY() - PLAYER_SIZE * 3, 
+                        w: GEM_SIZE,
+                        h: GEM_SIZE,
+                        type: 'jump_orb'
+                    };
+                }
+
+                obstacles.push(newObstacle);
+
+                // Setup for next random spawn distance
+                nextObstacleDistance = Math.floor(Math.random() * (MAX_DISTANCE - MIN_DISTANCE)) + MIN_DISTANCE;
+                obstacleSpawnTimer = 0;
+            }
+
+
+            function updateObstacles() {
+                if (gameStatus !== 'playing') return;
+
+                // Scroll obstacles
+                obstacles.forEach(obstacle => {
+                    obstacle.x -= scrollSpeed;
+                });
+
+                // Remove off-screen obstacles
+                obstacles = obstacles.filter(obstacle => obstacle.x + obstacle.w > 0);
+
+                // Spawn new obstacles based on random distance
+                obstacleSpawnTimer += scrollSpeed;
+                if (obstacleSpawnTimer >= nextObstacleDistance) {
+                    spawnObstacle();
+                }
+
+                // Continuous Acceleration: Speed up based on elapsed score (가속도 적용)
+                scrollSpeed = BASE_SPEED + score * currentAcceleration;
+
+                // speedBoostTimer 관련 로직 제거됨
+            }
+
+            function checkCollision() {
+                const px = player.x;
+                const py = player.y;
+                const pw = PLAYER_SIZE;
+                const ph = PLAYER_SIZE;
+
+                for (let i = 0; i < obstacles.length; i++) {
+                    const o = obstacles[i];
+                    const ox = o.x;
+                    const oy = o.y;
+                    const ow = o.w;
+                    const oh = o.h;
+
+                    // AABB Collision Check
+                    if (px < ox + ow &&
+                        px + pw > ox &&
+                        py < oy + oh &&
+                        py + ph > oy) {
+                        
+                        // --- Gem Logic (Pickup) ---
+                        if (o.type === 'gem') {
+                            playGemPickupSound();
+                            scoreMultiplier = MULTIPLIER_VALUE;
+                            multiplierTimer = MULTIPLIER_DURATION;
+                            
+                            // 보석 획득 시 가속도 감소 (Deceleration)
+                            currentAcceleration = Math.max(GAME_ACCELERATION_BASE, currentAcceleration - DECELERATION_PENALTY);
+
+                            obstacles.splice(i, 1);
+                            i--; 
+                            return false; 
+                        }
+
+                        // --- Gravity Reverse Orb Logic ---
+                        if (o.type === 'reverse_orb') {
+                            if (!isGravityReversed) {
+                                playReverseSound("A4");
+                                isGravityReversed = true;
+                                gravityReverseTimer = GRAVITY_REVERSE_DURATION;
+                                player.color = '#10B981'; // Change player color to match
+                            }
+                            obstacles.splice(i, 1);
+                            i--; 
+                            return false;
+                        }
+                        
+                        // --- Jump Orb Logic (Collision) ---
+                        if (o.type === 'jump_orb') {
+                            playJumpOrbSound();
+                            
+                            // 이펙트: 공중에서 점프 상태 초기화 (더블 점프 가능)
+                            if (player.isJumping) {
+                                // 이미 공중에 있다면 점프 상태를 초기화하여 한 번 더 점프할 수 있게 합니다.
+                                player.isJumping = false; 
+                                // 시각적 피드백: 플레이어 색상을 짧게 변경
+                                player.color = '#EC4899'; // Magenta flash
+                                setTimeout(() => {
+                                    // 중력 반전 상태에 따라 원래 색상 또는 반전 색상으로 돌아감
+                                    player.color = isGravityReversed ? '#10B981' : '#4ADE80'; 
+                                }, 100); 
+                            }
+
+                            obstacles.splice(i, 1);
+                            i--; 
+                            return false;
+                        }
+                        
+                        // --- 벽 파괴 기믹 로직 (충돌 시 항상 가속도 증가) ---
+                        if (o.type === 'wall') {
+                            // 벽과 닿는 순간 무조건 가속도 증가
+                            currentAcceleration += ACCELERATION_BOOST; 
+
+                            if (isKeyPressed) {
+                                // Successful hit
+                                playWallBreakSound();
+                                o.health--;
+                                
+                                // 벽을 밀어냄 (충돌 영역에서 벗어나게 함)
+                                o.x += PLAYER_SIZE; 
+                                
+                                if (o.health <= 0) {
+                                    // 벽 완전히 파괴
+                                    obstacles.splice(i, 1);
+                                    i--; 
+                                }
+
+                                isKeyPressed = false; // 펀치 입력 사용 완료
+                                return false; // Not Game Over
+                            } else {
+                                // Missed hit - No Game Over, just push the wall forward (knockback effect)
+                                o.x += PLAYER_SIZE; 
+                                return false; // Not Game Over
+                            }
+                        }
+                        
+                        // --- 일반 장애물 충돌 로직 (Spike, Block, Ceiling Spike) ---
+                        // 일반 장애물과 부딪히면 게임 오버
+                        return true; 
+                    }
+                }
+                return false;
+            }
+
+            function gameOver() {
+                gameStatus = 'over';
+                cancelAnimationFrame(animationFrameId);
+                finalScore.textContent = Math.floor(score);
+                gameOverModal.classList.remove('hidden');
+            }
+
+            // --- Game Loop ---
+
+            function animate(timestamp) {
+                animationFrameId = requestAnimationFrame(animate);
+
+                // Clear canvas
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                // Draw background/ground first
+                drawGround();
+
+                if (gameStatus === 'ready') {
+                    drawPlayer();
+                    drawReadyMessage();
+                    // lastTime을 현재 타임스탬프로 초기화하여 시작 시 점수 점프를 방지합니다.
+                    lastTime = timestamp;
+                    return;
+                }
+
+                if (gameStatus === 'playing') {
+                    let deltaTime = 0;
+                    if (lastTime) {
+                        deltaTime = timestamp - lastTime;
+                        // 점수 배수 적용
+                        score += (deltaTime / 1000) * scoreMultiplier;
+                    }
+                    lastTime = timestamp;
+                    
+                    // --- Gimmick Timers ---
+                    
+                    // 1. 배수 타이머 관리
+                    if (scoreMultiplier > 1) {
+                        multiplierTimer -= deltaTime / 1000;
+                        if (multiplierTimer <= 0) {
+                            scoreMultiplier = 1;
+                            multiplierTimer = 0;
+                        }
+                        // 배수 표시 업데이트 (남은 시간 표시)
+                        const remainingTime = Math.ceil(multiplierTimer);
+                        multiplierDisplay.textContent = `${scoreMultiplier}x (${remainingTime}s)`;
+                        multiplierDisplay.classList.add('text-green-400');
+                        multiplierDisplay.classList.remove('text-red-400', 'text-yellow-400', 'text-fuchsia-400');
+                    } else if (isGravityReversed) {
+                        // 2. 중력 반전 타이머 관리
+                        gravityReverseTimer -= deltaTime / 1000;
+                        if (gravityReverseTimer <= 0) {
+                            playReverseSound("A3");
+                            isGravityReversed = false;
+                            player.color = '#4ADE80'; // Restore player color
+                            gravityReverseTimer = 0;
+                        }
+                        const remainingTime = Math.ceil(gravityReverseTimer);
+                        multiplierDisplay.textContent = `중력 반전 (${remainingTime}s)`;
+                        multiplierDisplay.classList.add('text-yellow-400');
+                        multiplierDisplay.classList.remove('text-red-400', 'text-green-400', 'text-fuchsia-400');
+                    }
+                    // speedBoostTimer 로직 제거됨
+                    else {
+                        multiplierDisplay.textContent = '1x';
+                        multiplierDisplay.classList.add('text-red-400');
+                        multiplierDisplay.classList.remove('text-green-400', 'text-yellow-400', 'text-fuchsia-400');
+                    }
+
+
+                    scoreDisplay.textContent = Math.floor(score); // 점수 표시 업데이트
+
+                    // Update and draw game elements
+                    updatePlayer();
+                    updateObstacles();
+                    drawObstacles();
+                    drawPlayer();
+
+                    if (checkCollision()) {
+                        gameOver();
+                    }
+                }
+            }
+
+            // --- Event Listeners (딜레이 최소화) ---
+
+            // Jump and Wall Break on Spacebar (keydown 이벤트)
+            document.addEventListener('keydown', (e) => {
+                if (e.code === 'Space') {
+                    e.preventDefault(); 
+                    
+                    // 1. 점프 로직: 키 반복(Key Repeat) 방지
+                    // Space 키가 눌린 상태가 아니었다면 (첫 누름이라면) 점프 실행
+                    if (!isJumpDown) {
+                        jump(); // 점프 실행 (시작 기능 포함)
+                        isJumpDown = true; // 키가 눌린 상태로 표시
+                    }
+                    
+                    // 2. 벽 타격 로직: isKeyPressed를 true로 설정하여 벽 타격 입력이 들어왔음을 표시
+                    isKeyPressed = true;
+                }
+            });
+            
+            // 키를 놓았을 때 상태 해제 (점프 키/펀치 입력 해제)
+            document.addEventListener('keyup', (e) => {
+                if (e.code === 'Space') {
+                    isJumpDown = false; // 점프 키 해제
+                    isKeyPressed = false; // 펀치 입력 해제
+                }
+            });
+
+            // Input on Click/Tap (sets isKeyPressed for Wall Break, but does NOT jump)
+            canvas.addEventListener('mousedown', (e) => {
+                if (gameStatus === 'ready') {
+                    gameStatus = 'playing'; // 클릭/탭으로도 게임 시작 가능
+                }
+                isKeyPressed = true; // 펀치 입력
+            });
+            canvas.addEventListener('mouseup', () => {
+                isKeyPressed = false; // 펀치 입력 해제
+            });
+            canvas.addEventListener('touchstart', (e) => {
+                e.preventDefault(); 
+                if (gameStatus === 'ready') {
+                    gameStatus = 'playing'; // 클릭/탭으로도 게임 시작 가능
+                }
+                isKeyPressed = true; // 펀치 입력
+            });
+            canvas.addEventListener('touchend', () => {
+                isKeyPressed = false; // 펀치 입력 해제
+            });
+
+
+            // Restart button
+            restartButton.addEventListener('click', () => {
+                resetGame();
+                animate();
+            });
+
+            // Handle window resizing
+            window.addEventListener('resize', resizeCanvas);
+
+            // --- Start the Game Setup ---
+            resizeCanvas();
+            resetGame();
+            animate(); // Start the loop immediately to show the 'ready' state
+        };
+    </script>
+</body>
+</html>
